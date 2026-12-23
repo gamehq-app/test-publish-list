@@ -1,0 +1,51 @@
+# GitHub certifies every change to the list of picks and to its daily records. Each certificate names the changed files
+# with their full paths, the commit, the commit the list stood at before the push, and GitHub's own number for this run.
+# GitHub counts its runs without gaps, so a push that is left out, or that replaced an earlier one, can be seen by anyone.
+# The files are those that differ between the two commits named, so a push of several commits is certified whole.
+# merges counts the commits in the list's whole history that join two lines. An honest list has none: a merge can take a
+# published file back without leaving a trace in that file's own history.
+name: publish-proof
+on:
+  push:
+    branches: [main]
+    paths: ['log/**', 'voids/**', 'days/**']
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+jobs:
+  certify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - id: push
+        env:
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          if [ "$BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            from=$(git hash-object -t tree /dev/null)
+          else
+            git cat-file -e "$BEFORE^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$BEFORE"
+            from=$BEFORE
+          fi
+          files=$(git diff --no-renames --name-only --diff-filter=AM -z "$from" HEAD -- log voids days |
+            while IFS= read -r -d '' path; do
+              jq -nc --arg path "$path" --arg sha256 "$(sha256sum < "$path" | cut -c1-64)" '{path: $path, sha256: $sha256}'
+            done | jq -sc .)
+          jq -nc --argjson run "$GITHUB_RUN_NUMBER" --arg before "$BEFORE" --arg after "$GITHUB_SHA" \
+            --argjson forced "$FORCED" --argjson files "$files" \
+            --argjson merges "$(git rev-list --count --min-parents=2 HEAD)" \
+            '"record=" + ({run: $run, before: $before, after: $after, forced: $forced, files: $files, merges: $merges} | tojson)' -r >> "$GITHUB_OUTPUT"
+          { echo 'paths<<END'; jq -r '.[].path' <<< "$files"; echo 'END'; } >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-path: ${{ steps.push.outputs.paths }}
+          predicate-type: https://gamehq.app/push/v1
+          predicate: ${{ steps.push.outputs.record }}
